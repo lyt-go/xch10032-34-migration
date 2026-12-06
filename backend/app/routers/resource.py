@@ -44,6 +44,15 @@ def aggregate_stats() -> dict[str, Any]:
 
 # ---- 动态路由 ----
 
+@router.get("/{module}/stations", response_model=dict)
+def module_stations(module: str) -> dict[str, Any]:
+    """按同一归站引用汇总各测站办理，供页面查实际归属与校核结果。"""
+    service = require_service(module)
+    if hasattr(store, "station_summaries"):
+        return store.station_summaries(module)
+    return {"module": module, "stations": []}
+
+
 @router.get("/{module}", response_model=PageResult[dict])
 def list_entries(
     module: str,
@@ -59,8 +68,21 @@ def list_entries(
         for key, value in request.query_params.items()
         if key in service.LIST_FIELDS and value.strip()
     }
+    station = request.query_params.get("station") or request.query_params.get("测站")
     items, total = service.list_entries(
         filters=filters, keyword=keyword, status=status, page=page, size=size)
+    if station and hasattr(service, "list_station_rows"):
+        scoped = service.list_station_rows(station)
+        if keyword:
+            scoped = [
+                row for row in scoped
+                if keyword.casefold() in str(row.get(service.LIST_FIELDS[0], "")).casefold()
+            ]
+        if status:
+            scoped = [row for row in scoped if row.get("status") == status]
+        total = len(scoped)
+        start = (page - 1) * size
+        items = [service.decorate(row) for row in scoped[start:start + size]]
     return PageResult(items=items, total=total, page=page, size=size)
 
 
@@ -97,9 +119,13 @@ def export_entries(
 
 
 @router.get("/{module}/{entry_id}", response_model=dict)
-def get_entry(module: str, entry_id: int) -> dict[str, Any]:
+def get_entry(module: str, entry_id: int, request: Request) -> dict[str, Any]:
     service = require_service(module)
-    entry = service.get_entry(entry_id)
+    station = request.query_params.get("station") or None
+    if station and hasattr(service, "get_entry_scoped"):
+        entry = service.get_entry_scoped(entry_id, station)
+    else:
+        entry = service.get_entry(entry_id)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"{service.ENTITY} {entry_id} 不存在或已归档")
     return entry
@@ -115,7 +141,21 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
-def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
+def run_action(
+    module: str,
+    entry_id: int,
+    payload: ActionPayload,
+    request: Request,
+) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    station = (
+        request.query_params.get("station")
+        or request.query_params.get("测站")
+        or None
+    )
+    action = payload.action.strip()
+    if hasattr(service, "run_action_scoped"):
+        entry, message = service.run_action_scoped(entry_id, action, station)
+    else:
+        entry, message = service.run_action(entry_id, action)
     return ActionResult(ok=entry is not None, message=message, entry=entry)

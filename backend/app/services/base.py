@@ -10,6 +10,8 @@ class BaseModuleService:
     MODULE = ""
     ENTITY = ""
     LIST_FIELDS: list[str] = []
+    # 不在列表显示、但旧入口仍会带来的兼容字段。
+    EXTRA_FIELDS: list[str] = []
     REQUIRED_FIELDS: list[str] = []
     STATUS_ORDER: list[str] = []
     ACTION_RULES: dict[str, str] = {}
@@ -39,16 +41,26 @@ class BaseModuleService:
             rows = [row for row in rows if row.get("status") == status]
         total = len(rows)
         start = (page - 1) * size
-        return rows[start:start + size], total
+        return [self.decorate(row) for row in rows[start:start + size]], total
 
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
-        return store.find(self.MODULE, entry_id)
+        entry = store.find(self.MODULE, entry_id)
+        return self.decorate(entry) if entry is not None else None
+
+    def decorate(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """补上只读的存储表示与归站引用，不改动底层记录。"""
+        return store.decorate_storage(self.MODULE, entry)
+
+    def normalize_values(self, values: dict[str, Any]) -> dict[str, Any]:
+        """登记前的字段归一化；各模块按需覆盖。"""
+        return values
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         with store.edit(self.MODULE):
             return self._create_entry(values)
 
     def _create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+        values = self.normalize_values(dict(values))
         missing = [
             field for field in self.REQUIRED_FIELDS
             if not str(values.get(field) or "").strip()
@@ -57,12 +69,13 @@ class BaseModuleService:
             return None, missing
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
+        entry.update({field: values.get(field) for field in self.EXTRA_FIELDS})
         entry.update({field: values.get(field) for field in self.LIST_FIELDS})
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
         rows.append(entry)
-        return entry, []
+        return self.decorate(entry), []
 
     def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
         with store.edit(self.MODULE):
@@ -86,7 +99,7 @@ class BaseModuleService:
         entry["status"] = target
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
-        return entry, f"{self.ENTITY}已{action}"
+        return self.decorate(entry), f"{self.ENTITY}已{action}"
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

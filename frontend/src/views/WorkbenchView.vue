@@ -37,11 +37,54 @@
       <button class="btn ghost" data-testid="reset" type="button" @click="resetFilters">重置条件</button>
     </form>
 
+    <article v-if="meta.storage" class="storage-panel" data-testid="storage-panel">
+      <header class="storage-head">
+        <span>逐记录存储升级 · {{ meta.storage.module }}</span>
+        <span class="storage-hint">按测站切换，可单独回退；其他测站保持升级结构</span>
+      </header>
+      <div class="storage-controls">
+        <label class="filter-item">
+          <span>测站</span>
+          <input v-model="storageStation" data-testid="storage-station" placeholder="按测站名称" />
+        </label>
+        <label class="filter-item">
+          <span>原测站编号</span>
+          <input v-model="storageCode" data-testid="storage-code" placeholder="按原编号" />
+        </label>
+        <button
+          v-if="meta.storage.switchable"
+          class="btn"
+          data-testid="storage-switch"
+          type="button"
+          @click="storageAction('switch')"
+        >切换逐记录</button>
+        <button class="btn" data-testid="storage-verify" type="button" @click="storageAction('verify')">切换核对</button>
+        <button
+          v-if="meta.storage.rollbackable"
+          class="btn"
+          data-testid="storage-rollback"
+          type="button"
+          @click="storageAction('rollback')"
+        >回退旧表示</button>
+      </div>
+      <p v-if="storageMessage" class="storage-message" data-testid="storage-message">{{ storageMessage }}</p>
+      <div v-if="storageReport" class="storage-report" data-testid="storage-report">
+        <span>归属 {{ storageReport.station }} · 表示 {{ storageReport.representation }} · 记录 {{ storageReport.rows }} 条</span>
+        <span v-for="(count, state) in storageReport.statuses" :key="state" class="legend-item">{{ state }}：{{ count }}</span>
+        <span v-if="storageReport.conflicts.length" class="error-text">
+          核对冲突 {{ storageReport.conflicts.length }} 处
+        </span>
+      </div>
+    </article>
+
     <div class="table-scroll"><table class="data-table">
       <thead>
         <tr>
           <th v-for="column in meta.fields" :key="column">{{ column }}</th>
           <th>当前状态</th>
+          <th v-if="meta.storage">存储表示</th>
+          <th v-if="meta.storage">归站引用</th>
+          <th v-if="meta.storage?.module === 'flow_rate'">施测单号</th>
           <th>可执行动作</th>
         </tr>
       </thead>
@@ -49,6 +92,9 @@
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
           <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
           <td>{{ row.status }}</td>
+          <td v-if="meta.storage" :data-testid="`row-${row.id}-storage`">{{ row['存储表示'] ?? '—' }}</td>
+          <td v-if="meta.storage" :data-testid="`row-${row.id}-station`">{{ row['归站引用'] ?? '—' }}</td>
+          <td v-if="meta.storage?.module === 'flow_rate'" :data-testid="`row-${row.id}-survey-no`">{{ row['施测单号'] ?? '—' }}</td>
           <td class="row-actions">
             <button
               v-for="action in meta.actions"
@@ -60,10 +106,31 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.storage?.switchable"
+              class="link"
+              type="button"
+              :data-testid="`action-${row.id}-切换逐记录`"
+              @click="stationAction('switch', row)"
+            >切换逐记录</button>
+            <button
+              v-if="meta.storage?.switchable"
+              class="link"
+              type="button"
+              :data-testid="`action-${row.id}-切换核对`"
+              @click="stationAction('verify', row)"
+            >切换核对</button>
+            <button
+              v-if="meta.storage?.rollbackable"
+              class="link"
+              type="button"
+              :data-testid="`action-${row.id}-回退旧表示`"
+              @click="stationAction('rollback', row)"
+            >回退旧表示</button>
           </td>
         </tr>
         <tr v-if="!rows.length">
-          <td :colspan="meta.fields.length + 2" class="empty-state">
+          <td :colspan="meta.fields.length + (meta.storage ? (meta.storage.module === 'flow_rate' ? 5 : 4) : 2)" class="empty-state">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
           </td>
         </tr>
@@ -100,10 +167,13 @@ import {
   createEntry,
   downloadEntries,
   listEntries,
+  loadStorageStatus,
   moduleMeta,
   runAction as applyAction,
+  runStorageAction,
 } from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
+import { request } from '@/api/client'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -114,6 +184,16 @@ const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
+const storageStation = ref('')
+const storageCode = ref('')
+const storageMessage = ref('')
+const storageReport = ref<{
+  station: string
+  representation: string
+  rows: number
+  statuses: Record<string, number>
+  conflicts: unknown[]
+} | null>(null)
 const createValues = ref<Record<string, string>>({})
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
@@ -165,6 +245,63 @@ async function submitCreate() {
   }
 }
 
+async function storageAction(kind: 'switch' | 'verify' | 'rollback') {
+  if (!meta.storage) return
+  errorMessage.value = ''
+  storageMessage.value = ''
+  try {
+    const result = await runStorageAction(
+      kind,
+      meta.storage.module,
+      storageStation.value,
+      storageCode.value,
+    )
+    storageMessage.value = result.message
+    if (!result.ok) throw new Error(result.message)
+    await refreshStorageReport()
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '存储升级操作失败'
+  }
+}
+
+async function refreshStorageReport() {
+  if (!meta.storage) return
+  const station = storageStation.value.trim()
+  const code = storageCode.value.trim()
+  if (!station && !code) return
+  try {
+    const status = await loadStorageStatus(meta.storage.module)
+    const policy = status.policies.find(
+      (item) => item.station === station || item.station === code,
+    )
+    const query = new URLSearchParams({ module: meta.storage.module })
+    if (station) query.set('station', station)
+    if (code) query.set('code', code)
+    const response = await request(`/api/storage/station?${query}`)
+    if (response.ok) {
+      const report = await response.json()
+      if (report.station) {
+        storageReport.value = {
+          station: report.station,
+          representation: report.representation ?? policy?.representation ?? '—',
+          rows: report.rows ?? 0,
+          statuses: report.statuses ?? {},
+          conflicts: report.conflicts ?? [],
+        }
+      }
+    }
+  } catch {
+    // 核对明细读取失败不影响列表主流程
+  }
+}
+
+function stationAction(kind: 'switch' | 'verify' | 'rollback', row: EntryRow) {
+  storageStation.value = String(row['归站引用'] ?? row['关联测站'] ?? '')
+  storageCode.value = ''
+  void storageAction(kind)
+}
+
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
   try {
@@ -190,5 +327,8 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  if (meta.storage) await refreshStorageReport()
+})
 </script>

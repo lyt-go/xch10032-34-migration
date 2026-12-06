@@ -251,3 +251,44 @@ h2 {
     max-height: 90dvh;
   }
 }
+
+/* 逐记录存储升级面板 */
+.storage-panel {
+  margin: 12px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--brand);
+  border-radius: 8px;
+  background: #fff;
+}
+.storage-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: baseline;
+  font-weight: 600;
+}
+.storage-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.storage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+.storage-message {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+.storage-report {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}

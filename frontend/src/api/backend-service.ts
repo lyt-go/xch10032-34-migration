@@ -63,6 +63,48 @@ export async function downloadEntries(
   URL.revokeObjectURL(url)
 }
 
+export type StoragePolicy = {
+  module: string
+  station: string
+  representation: 'legacy' | 'record'
+}
+
+export type StorageStatus = {
+  ok: boolean
+  modules: { module: string; default: string; first_batch: string[]; record_rows: number }[]
+  policies: StoragePolicy[]
+}
+
+export type StorageResult = {
+  ok: boolean
+  message: string
+  module?: string
+  station?: string
+  representation?: string
+  rows?: number
+  conflicts?: Record<string, unknown>[]
+}
+
+export async function loadStorageStatus(module?: string): Promise<StorageStatus> {
+  const query = module ? `?module=${encodeURIComponent(module)}` : ''
+  const response = await request(`/api/storage/status${query}`)
+  if (!response.ok) throw new Error('存储升级状态读取失败')
+  return await response.json()
+}
+
+export async function runStorageAction(
+  kind: 'switch' | 'verify' | 'rollback',
+  module: string,
+  station: string,
+  code = '',
+): Promise<StorageResult> {
+  const response = await request(`/api/storage/${kind}`, {
+    method: 'POST',
+    body: JSON.stringify({ module, station, code }),
+  })
+  return await response.json()
+}
+
 export async function loadOverview(): Promise<OverviewResult> {
   const response = await request('/api/overview')
   if (!response.ok) throw new Error('运营概览读取失败')

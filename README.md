@@ -18,7 +18,8 @@
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
 │   ├── app/services/base.py     共享服务骨架
-│   └── app/store.py          内存数据仓库与示例数据
+│   ├── app/routers/storage.py   逐记录存储切换/核对/回退运维接口
+│   └── app/store.py          SQLite 数据仓库（新旧两种表示并存）
 ├── .gitignore
 └── docker-compose.yml
 ```
@@ -75,3 +76,40 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 逐记录存储升级
+
+`store.py` 保留旧的整模块 JSON 表示（`modules.records`，兼容既有施测单和测站编号）
+与逐条写入的 `module_records` 表。每个测站当前的存储表示记录在 `module_stations`：
+
+- `测站登记`（`station_register`）默认升级为逐记录；测站编号保持原值。
+- `流量监测`（`flow_rate`）默认仍用旧表示，上线第一批只切换**南桥、东桥**两站的流量记录。
+- 归站引用按原测站辨认：名称优先，其次原测站编号；编号相同不会把记录归到另一站。
+  编号被多个测站复用时，只写编号无法新增施测单，必须同时给出测站名称。
+- 核对只比较同一测站的同一笔记录；切换后新增的记录属于正常增量，不算冲突。
+- 回退只影响指定测站，其他测站继续使用升级结构；回退会把逐记录副本同步回旧表示，
+  已确认和已登记记录仍可查，可重复执行。合并读取按「归站引用 + 编号」去重，
+  水情链路不会同时采用新旧两份读数。
+
+运维接口：
+
+```bash
+# 查看升级状态
+curl http://127.0.0.1:8000/api/storage/status
+
+# 切换核对 / 切换 / 单独回退（module 可省略，默认 flow_rate）
+curl -X POST http://127.0.0.1:8000/api/storage/verify   -H 'Content-Type: application/json' \
+     -d '{"module":"flow_rate","station":"南桥"}'
+curl -X POST http://127.0.0.1:8000/api/storage/switch   -H 'Content-Type: application/json' \
+     -d '{"module":"flow_rate","station":"南桥"}'
+curl -X POST http://127.0.0.1:8000/api/storage/rollback -H 'Content-Type: application/json' \
+     -d '{"module":"flow_rate","station":"南桥"}'
+
+# 单站归属与核校结果（测站登记会同时返回该站的流量办理）
+curl 'http://127.0.0.1:8000/api/storage/station?module=flow_rate&station=南桥'
+```
+
+页面侧：流量监测、测站登记工作台顶部有「逐记录存储升级」面板，可按测站名称或
+原测站编号切换、核对、回退；列表新增「存储表示」「归站引用」两列，流量行还带
+按站序号 `施测单号`。`/api/flow_rate/stations` 和 `/api/station_register/stations`
+按同一归站引用汇总各测站的实际归属与校核结果。

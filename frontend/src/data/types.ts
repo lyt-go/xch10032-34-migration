@@ -18,6 +18,7 @@ export type ModuleMeta = {
   actions: string[]
   actionTargets: Record<string, string>
   hold?: { action: string; source: string; match_field: string; source_status: string; message: string } | null
+  storage?: { module: string; switchable: boolean; rollbackable: boolean }
   metrics: string[]
 }
 
